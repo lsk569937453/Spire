@@ -23,6 +23,7 @@ services:
     environment:
       CONFIG_FILE_PATH: /data/app/app_config.yaml
       RUST_BACKTRACE: 1
+      JEMALLOC_SYS_WITH_MALLOC_CONF: background_thread:true,narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0,abort_conf:true
     container_name: silverwind
     volumes:
     - ./app_config.yaml:/data/app/app_config.yaml

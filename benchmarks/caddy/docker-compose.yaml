@@ -10,7 +10,6 @@ services:
           memory: 8192M
   backend:
     image: jmalloc/echo-server
-    mem_limit: 8192m
     deploy:
       resources:
         limits:
@@ -20,7 +19,6 @@ services:
     - "9394:8080"
   caddy:
     image: caddy:2.6.4
-    mem_limit: 8192m
     ports:
       - "8050:80"
     volumes:
