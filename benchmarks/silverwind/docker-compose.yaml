@@ -19,17 +19,18 @@ services:
           cpus: "4.0"
           memory: 8192M
   silverwind:
-    image: lsk569937453/silverwind:0.0.1
-    pull_policy: always
+    image: lsk569937453/silverwind:0.0.6
     environment:
       CONFIG_FILE_PATH: /data/app/app_config.yaml
       RUST_BACKTRACE: 1
+      JEMALLOC_SYS_WITH_MALLOC_CONF: background_thread:true,narenas:1,tcache:false,dirty_decay_ms:0,muzzy_decay_ms:0,abort_conf:true
     container_name: silverwind
+    volumes:
+    - ./app_config.yaml:/data/app/app_config.yaml
     restart: unless-stopped
     ports:
       - 6667:6667
-    volumes:
-    - ./app_config.yaml:/data/app/app_config.yaml
+      - 8870:8870
     deploy:
       resources:
         limits:
