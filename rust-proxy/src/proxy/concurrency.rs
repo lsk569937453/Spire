@@ -32,6 +32,7 @@
 use crate::monitor::prometheus_exporter::metrics;
 use crate::vojo::app_error::AppError;
 use crate::vojo::concurrency::ConcurrencyConfig;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -41,7 +42,6 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::sync::OwnedSemaphorePermit;
 use tokio::sync::Semaphore;
-use url::Url;
 
 /// Share of the detected memory limit reserved for in-flight request state.
 /// The other half covers page cache (cgroup accounting counts it), the
@@ -79,17 +79,81 @@ pub struct DerivedLimitsInfo {
 /// path prefixes hits the same downstream and must share one limiter. Parse
 /// failures fall back to the raw string — the key stays bounded because
 /// endpoints come from configuration, never from the request.
-pub fn endpoint_key(endpoint: &str) -> String {
-    match Url::parse(endpoint) {
-        Ok(url) if url.has_host() => {
-            let mut key = format!("{}://{}", url.scheme(), url.host_str().unwrap_or_default());
-            if let Some(port) = url.port() {
-                key.push_str(&format!(":{port}"));
-            }
-            key
-        }
-        _ => endpoint.to_string(),
+///
+/// This runs for every proxied request, so it deliberately does not use the
+/// `url` crate (a full URL parse plus two `format!` calls showed up as ~1% of
+/// user CPU) and memoizes the last result per thread: with one downstream, the
+/// steady state is a string compare and an `Arc` increment instead of an
+/// allocation.
+pub fn endpoint_key(endpoint: &str) -> Arc<str> {
+    if let Some(hit) = LAST_ENDPOINT_KEY.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(raw, _)| raw.as_str() == endpoint)
+            .map(|(_, key)| key.clone())
+    }) {
+        return hit;
     }
+    let key: Arc<str> = Arc::from(normalize_endpoint(endpoint));
+    LAST_ENDPOINT_KEY.with(|slot| {
+        *slot.borrow_mut() = Some((endpoint.to_string(), key.clone()));
+    });
+    key
+}
+
+fn normalize_endpoint(endpoint: &str) -> String {
+    let Some((scheme, rest)) = endpoint.split_once("://") else {
+        return endpoint.to_string();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    // Drop any userinfo: only the host:port identifies the downstream.
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    if scheme.is_empty() || host_port.is_empty() {
+        return endpoint.to_string();
+    }
+    let mut key = String::with_capacity(scheme.len() + host_port.len() + 3);
+    key.push_str(scheme);
+    key.push_str("://");
+    key.push_str(host_port);
+    key
+}
+
+/// One thread's memo of the last resolved downstream limiter.
+///
+/// `exported` remembers which `(mapping_key, route)` pair already had its
+/// concurrency-limit gauge written for this endpoint. The gauge is a per-route
+/// constant (writing it on every request is waste), but two routes can point at
+/// one endpoint, and both series must exist: a route-blind cache would export
+/// only whichever route happened to be resolved first on each thread.
+struct LimiterCacheEntry {
+    endpoint: String,
+    key: Arc<str>,
+    limiter: Arc<UpstreamLimiter>,
+    cfg: ConcurrencyConfig,
+    exported: Option<(Arc<str>, Arc<str>)>,
+}
+
+impl LimiterCacheEntry {
+    fn matches(&self, endpoint: &str, cfg: &ConcurrencyConfig) -> bool {
+        self.endpoint == endpoint && &self.cfg == cfg
+    }
+
+    fn gauge_exported_for(&self, mapping_key: &str, route: &str) -> bool {
+        self.exported
+            .as_ref()
+            .is_some_and(|(mapping, cached_route)| {
+                mapping.as_ref() == mapping_key && cached_route.as_ref() == route
+            })
+    }
+}
+
+thread_local! {
+    /// Last `(raw endpoint, normalized key)` pair seen on this thread.
+    static LAST_ENDPOINT_KEY: RefCell<Option<(String, Arc<str>)>> = const { RefCell::new(None) };
+    /// Last resolved limiter on this thread. Avoids a read lock on the
+    /// process-wide limiter registry per request, which is what made four cores
+    /// degrade more than one.
+    static LAST_LIMITER: RefCell<Option<LimiterCacheEntry>> = const { RefCell::new(None) };
 }
 
 /// A permit could not be acquired for this request.
@@ -306,9 +370,52 @@ pub async fn acquire_weighted(
     mapping_key: &str,
     route: &str,
 ) -> Result<UpstreamPermit, AppError> {
-    let key = endpoint_key(endpoint);
-    let limiter = limiter_for(&key, cfg);
-    metrics::set_upstream_concurrency_limit(mapping_key, route, &key, cfg.limit as i64);
+    let (key, limiter) = match LAST_LIMITER.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|entry| entry.matches(endpoint, cfg))
+            .map(|entry| (entry.key.clone(), entry.limiter.clone()))
+    }) {
+        Some(hit) => {
+            // Export the gauge unless this thread already wrote it for this
+            // exact (route, endpoint) pair: several routes can share one
+            // endpoint, and each needs its own series.
+            let already_exported = LAST_LIMITER.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .is_some_and(|entry| entry.gauge_exported_for(mapping_key, route))
+            });
+            if !already_exported {
+                metrics::set_upstream_concurrency_limit(
+                    mapping_key,
+                    route,
+                    &hit.0,
+                    cfg.limit as i64,
+                );
+                LAST_LIMITER.with(|slot| {
+                    if let Some(entry) = slot.borrow_mut().as_mut() {
+                        entry.exported = Some((Arc::from(mapping_key), Arc::from(route)));
+                    }
+                });
+            }
+            hit
+        }
+        None => {
+            let key = endpoint_key(endpoint);
+            let limiter = limiter_for(key.as_ref(), cfg);
+            metrics::set_upstream_concurrency_limit(mapping_key, route, &key, cfg.limit as i64);
+            LAST_LIMITER.with(|slot| {
+                *slot.borrow_mut() = Some(LimiterCacheEntry {
+                    endpoint: endpoint.to_string(),
+                    key: key.clone(),
+                    limiter: limiter.clone(),
+                    cfg: cfg.clone(),
+                    exported: Some((Arc::from(mapping_key), Arc::from(route))),
+                });
+            });
+            (key, limiter)
+        }
+    };
     let endpoint_permit = match limiter.acquire_owned().await {
         Ok(permit) => permit,
         Err(e) => {
@@ -365,19 +472,19 @@ mod tests {
     #[test]
     fn endpoint_key_strips_path_and_keeps_authority() {
         assert_eq!(
-            endpoint_key("http://127.0.0.1:9394/some/prefix"),
+            &*endpoint_key("http://127.0.0.1:9394/some/prefix"),
             "http://127.0.0.1:9394"
         );
         assert_eq!(
-            endpoint_key("https://api.example.com"),
+            &*endpoint_key("https://api.example.com"),
             "https://api.example.com"
         );
         assert_eq!(
-            endpoint_key("grpc://10.0.0.1:50051"),
+            &*endpoint_key("grpc://10.0.0.1:50051"),
             "grpc://10.0.0.1:50051"
         );
         // Unparseable endpoints fall back to the raw string, still bounded.
-        assert_eq!(endpoint_key("not a url"), "not a url");
+        assert_eq!(&*endpoint_key("not a url"), "not a url");
     }
 
     #[tokio::test]
@@ -519,5 +626,36 @@ mod tests {
 
         // Restore the conservative budget for any concurrently running test.
         init_derived_limits(None);
+    }
+
+    /// The concurrency-limit gauge is per (mapping_key, route, endpoint), and
+    /// two routes may share one endpoint. A cache that only remembers the
+    /// endpoint would export the series of whichever route was resolved first
+    /// on a thread and silently drop the others.
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn gauge_is_exported_for_every_route_sharing_an_endpoint() {
+        use crate::monitor::prometheus_exporter::metrics;
+
+        let _ = metrics::init();
+        let endpoint = "http://127.0.0.1:65531";
+        let route_cfg = cfg(4, 0, 50);
+
+        for route in ["gauge-route-a", "gauge-route-b"] {
+            let permit = acquire_weighted(endpoint, &route_cfg, 1, "gauge-mapping", route)
+                .await
+                .expect("permit expected");
+            drop(permit);
+        }
+
+        let gauge = metrics::SPIRE_UPSTREAM_CONCURRENCY_LIMIT
+            .get()
+            .expect("spire_upstream_concurrency_limit must be registered");
+        for route in ["gauge-route-a", "gauge-route-b"] {
+            let series = gauge
+                .get_metric_with_label_values(&["gauge-mapping", route, endpoint])
+                .expect("every route on the endpoint must export a series");
+            assert_eq!(series.get(), 4);
+        }
     }
 }
