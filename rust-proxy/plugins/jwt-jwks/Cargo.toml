@@ -11,13 +11,13 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+# Signature verification only: no PEM, no key encoding, and the pure-Rust
+# crypto backend so the guest stays a portable wasm32-wasip2 component.
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
+serde_json = "1"
 # The guest half of the component model. Version pins are intentionally loose:
 # the *host* checks the WIT package version, not the binding generator.
 wit-bindgen = "0.63"
-serde_json = "1"
-# Signature verification only: no PEM, no key encoding, and the pure-Rust
-# crypto backend so the guest stays a portable wasm32-wasip2 component.
-jsonwebtoken = { version = "11.0.0", default-features = false, features = ["rust_crypto"] }
 
 [profile.release]
 opt-level = "s"

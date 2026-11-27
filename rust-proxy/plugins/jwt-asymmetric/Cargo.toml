@@ -11,16 +11,16 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
-# The guest half of the component model. Version pins are intentionally loose:
-# the *host* checks the WIT package version, not the binding generator.
-wit-bindgen = "0.63"
+base64 = "0.23"
 # Asymmetric JWT verification. `rust_crypto` selects the pure-Rust backend so
 # the guest needs no C toolchain and no aws-lc-rs.
-jsonwebtoken = { version = "11.0.0", default-features = false, features = ["rust_crypto"] }
-base64 = "0.23"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 # Already in `jsonwebtoken`'s tree; used as the claims type so the plugin does
 # not have to invent a claims schema.
 serde_json = "1"
+# The guest half of the component model. Version pins are intentionally loose:
+# the *host* checks the WIT package version, not the binding generator.
+wit-bindgen = "0.63"
 
 [profile.release]
 opt-level = "s"
