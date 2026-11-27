@@ -11,11 +11,11 @@ publish = false
 crate-type = ["cdylib"]
 
 [dependencies]
+# The authorization callout body and JSON parsing. Built without serde derive.
+serde_json = "1"
 # The guest half of the component model. Version pins are intentionally loose:
 # the *host* checks the WIT package version, not the binding generator.
 wit-bindgen = "0.63"
-# The authorization callout body and JSON parsing. Built without serde derive.
-serde_json = "1"
 
 [profile.release]
 opt-level = "s"
