@@ -50,7 +50,7 @@ impl GrpcUpstreamPool {
     pub fn new() -> Self {
         let mut root_cert_store = rustls::RootCertStore::empty();
         root_cert_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut tls_config = rustls::ClientConfig::builder()
+        let mut tls_config = crate::tls::provider::client_config_builder()
             .with_root_certificates(root_cert_store)
             .with_no_client_auth();
         tls_config.alpn_protocols = vec![b"h2".to_vec()];

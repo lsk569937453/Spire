@@ -74,8 +74,7 @@ pub async fn main_with_error() -> Result<(), AppError> {
         };
     });
     let (reload_handle, _guard) = setup_logger()?;
-    rustls::crypto::ring::default_provider()
-        .install_default()
+    crate::tls::provider::install_default_provider()
         .map_err(|_e| AppError::from("Failed to install rustls crypto provider"))?;
 
     let cli = Cli::parse();

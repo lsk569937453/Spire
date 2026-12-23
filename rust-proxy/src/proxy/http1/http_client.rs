@@ -74,7 +74,7 @@ impl HttpClients {
         let mut root_store = RootCertStore::empty();
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
 
-        let tls = rustls::ClientConfig::builder()
+        let tls = crate::tls::provider::client_config_builder()
             .with_root_certificates(root_store)
             .with_no_client_auth();
         let https = hyper_rustls::HttpsConnectorBuilder::new()

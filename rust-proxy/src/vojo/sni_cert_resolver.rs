@@ -66,14 +66,13 @@ impl ResolvesServerCert for SniCertResolver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustls::crypto::ring;
     use rustls::crypto::ring::sign::any_supported_type;
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 
     fn self_signed_certified_key(
         domain: &str,
     ) -> (sign::CertifiedKey, Vec<CertificateDer<'static>>) {
-        let _ = ring::default_provider().install_default();
+        let _ = crate::tls::provider::install_default_provider();
 
         let mut params = rcgen::CertificateParams::new(vec![domain.to_string()]).unwrap();
         params.distinguished_name = rcgen::DistinguishedName::new();

@@ -116,7 +116,7 @@ pub fn load_tls_config_multi(domains: &[String]) -> Result<ServerConfig, AppErro
         resolver.add_certified_key(domain, certified_key, index == 0);
     }
 
-    let config = ServerConfig::builder_with_protocol_versions(&[
+    let config = crate::tls::provider::server_config_builder(&[
         &rustls::version::TLS13,
         &rustls::version::TLS12,
     ])

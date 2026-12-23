@@ -154,10 +154,9 @@ pub fn acme_router(challenges: HashMap<String, String>) -> Router {
         .route("/.well-known/acme-challenge/{*rest}", any(http01_challenge))
         .with_state(challenges)
 }
-use rustls::crypto::ring;
 async fn local_account(acme: &AcmeConfig) -> Result<Account, AppError> {
     info!("installing ring");
-    let _ = ring::default_provider().install_default();
+    let _ = crate::tls::provider::install_default_provider();
     info!("installing ring done");
 
     info!("creating test account");
