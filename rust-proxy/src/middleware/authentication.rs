@@ -64,7 +64,13 @@ impl JwtAuth {
                         validation.set_audience(&[aud]);
                     }
 
-                    let key = DecodingKey::from_secret(self.secret.as_bytes());
+                    let key = match DecodingKey::from_secret(self.secret.as_bytes()) {
+                        Ok(key) => key,
+                        Err(e) => {
+                            error!("JWT decoding key setup failed: {e}");
+                            return Ok(false);
+                        }
+                    };
 
                     match decode::<serde_json::Value>(token, &key, &validation) {
                         Ok(_) => return Ok(true),
@@ -361,7 +367,7 @@ mod tests {
         encode(
             &header,
             &claims_json,
-            &EncodingKey::from_secret(secret.as_bytes()),
+            &EncodingKey::from_secret(secret.as_bytes()).unwrap(),
         )
         .unwrap()
     }
